@@ -1,0 +1,88 @@
+name: GPU Simulator
+
+# Optional, non-required check. The hosted runners have no GPU, so the CUDA job
+# in ci.yml builds the kernels but skips the gpu-labelled tests. This builds
+# vrp_core_gpu_tests and runs it on a simulated NVIDIA H100
+# (https://github.com/pantheongpu/pantheonsim), so the kernels' results are
+# compared with the CPU references on a device. A simulator cannot reproduce
+# hardware-specific behavior or timing, so it complements the lab's GPU tests
+# and does not replace them.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - "core/**"
+      - "cmake/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/gpu-sim.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gpu-tests:
+    name: GPU tests (CUDA 13.0 and simulated H100)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Set up the simulated GPU and CUDA toolkit
+        uses: pantheongpu/setup-pantheonsim@deff5781e8adfd83dec98dd5242dcbc96a564773 # v0.1.10
+        with:
+          gpu: nvidia/h100
+          cuda-toolkit: "13.0"
+
+      # The simulator runs PTX and needs the shared CUDA runtime, so this
+      # builds for 90-virtual (which also skips the 12.8 to 12.x check, as any
+      # CMAKE_CUDA_ARCHITECTURES does) and switches vrp_core_gpu from
+      # CUDA::cudart_static to CUDA::cudart in this checkout only.
+      - name: Configure
+        run: |
+          sed -i 's/CUDA::cudart_static/CUDA::cudart/' core/CMakeLists.txt
+          git diff --stat
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DVRP_ENABLE_CUDA=ON \
+            -DCMAKE_CUDA_ARCHITECTURES=90-virtual \
+            -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared
+
+      - name: Build
+        run: cmake --build build --target vrp_core_gpu_tests -j3
+
+      # The simulator's messages and launch counters go to stderr and the
+      # test output to stdout, so they are kept apart. A wrong-architecture run
+      # can print a VirtualGPU error and still exit 0, so the job also checks
+      # for device errors, for all 12 tests passing with none skipped, and for
+      # launches of each of the four kernels.
+      - name: Run the GPU tests
+        run: |
+          vgpu run --counters ./build/core/tests/vrp_core_gpu_tests > test.log 2> vgpu.log || status=$?
+          cat test.log
+          grep -v "^\[vgpu\]\[counters\]\|^    " vgpu.log || true
+          test "${status:-0}" -eq 0
+          if grep -nE "VirtualGPU error|CUDA error|no CUDA-capable device" test.log vgpu.log; then
+            echo "::error::the simulator reported a device error"; exit 1
+          fi
+          if grep -nE "^\[  (FAILED|SKIPPED) \]" test.log; then
+            echo "::error::a test failed or was skipped"; exit 1
+          fi
+          grep -q "^\[vgpu\] virtual GPU platform initialized: 1 x nvidia/h100" vgpu.log
+          grep -qx "\[==========\] 12 tests from 4 test suites ran\. ([0-9]* ms total)" test.log
+          grep -qx "\[  PASSED  \] 12 tests\." test.log
+          grep "^\[vgpu\]\[counters\]" vgpu.log | awk '{print $2}' > kernels.txt
+          echo "kernel launches recorded by the simulator: $(wc -l < kernels.txt)"
+          for kernel in SeedKernel RelaxKernel GatherKernel FindMovesKernel; do
+            launches=$(grep -c "$kernel" kernels.txt || true)
+            echo "$kernel: $launches"
+            test "$launches" -gt 0
+          done
