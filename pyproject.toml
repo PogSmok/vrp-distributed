@@ -7,7 +7,7 @@ required-version = ">=0.13.7"
 [dependency-groups]
 # Exact versions, so formatting and lint results are the same everywhere.
 dev = [
-    "hypothesis==6.170.15",
+    "hypothesis==6.170.17",
     "mypy==2.4.1",
     "pip-audit==2.10.1",
     "pytest==9.2.0",
