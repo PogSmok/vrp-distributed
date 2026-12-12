@@ -17,7 +17,7 @@ vrp-orchestrator = "vrp_orchestrator.main:main"
 
 [build-system]
 # grpcio-tools generates the contract's code when the package is built.
-requires = ["hatchling>=1.33,<2", "grpcio-tools==1.85.3"]
+requires = ["hatchling>=1.33,<2", "grpcio-tools==1.85.4"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.hooks.custom]
